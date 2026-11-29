@@ -1,0 +1,7 @@
+*.bin
+*.tlog
+*.log
+.DS_Store
+__pycache__/
+logs/
+terrain/
