@@ -6,6 +6,8 @@ Written by hand by Collin Craig: `lua/prec_land_fsm.lua` and `lua/day1_heartbeat
 
 This README, the results packaging in `results/` and the test harness ([precision-landing-lab](https://github.com/CollinCraig/precision-landing-lab)) were built with AI coding agents. The Git history keeps the two apart: commits by Collin Craig hold his code, and commits by a "Landing Lab Agent" identity hold the rest.
 
+The names `day1` to `day5` in Collin's commit messages and in `results/day5-dev-sweep-v1/` are curriculum steps from his Lua Lab guide. They are not calendar days: his four commits all carry the date 2026-11-29.
+
 More about the author: https://collincraig.dev
 
 ## Files
@@ -163,11 +165,25 @@ The 13 aborts:
 
 No run is classed as failsafe, because the abort class ranks before the failsafe class in the scoring. The six `PILOT_OVERRIDE` aborts also logged an EKF failsafe message ("EKF variance").
 
+Of the five sensor and motion guards, two fired: `ABORT_DRIFT` (5 runs) and `ABORT_TILT` (2 runs). `ABORT_EKF_STALE`, `ABORT_RNG_TIMEOUT` and `ABORT_ALT_DIVERGENCE` never fired: no run in `runs.csv` has one of these abort reasons.
+
+- `ABORT_RNG_TIMEOUT` and `ABORT_ALT_DIVERGENCE` were inactive, because the sweep had no simulated rangefinder. The harness sets no rangefinder parameter, and the default parameters of Copter SITL configure none. In the code, the first guard needs good rangefinder data at least once (`rng_seen`) and the second needs a rangefinder reading in the same cycle. Without a rangefinder, the script used EKF height for the whole descent.
+- `ABORT_EKF_STALE` was active but did not trigger. In the six GPS-loss runs with an EKF failsafe, the failsafe acted first: it changed the mode, and the script's mode check, which runs before the five guards, reported `PILOT_OVERRIDE`.
+
+This sweep therefore says nothing about how those three guards behave.
+
 Three aborts ended in RTL and landed at home, 22.33 to 22.55 m from the pad. They set the largest touchdown error. The other ten aborts ended in LAND, 1.19 to 6.16 m from the pad.
 
 How to read this: the on-pad rate is about the same as the baseline (85 against 86 of 100, and the intervals overlap). It is not a higher success rate. Over all 100 runs of each sweep, the median touchdown error is 0.033 m for the script against 0.124 m for the baseline, about a quarter.
 
-The script did not catch every bad case. 15 of its runs did not land on the pad. 2 of them, both with a GPS glitch, landed off the pad without an abort (0.59 m and 2.32 m from the pad centre). The other 13 are aborts: 7 came from the script's own drift and tilt guards, and 6 were reported as `PILOT_OVERRIDE` after ArduPilot's EKF failsafe had switched the mode to LAND. The baseline sweep also had 6 runs classed as failsafe, all with a GPS loss.
+What the script does about horizontal position, which is where the lower CEP50 comes from:
+
+- In `HOLD` it waits before the descent. It stays for at least `PLL_HOLD_S` (3 s in this sweep, the default) and until horizontal speed is below 0.5 m/s. It sends no position command in this state; GUIDED mode holds.
+- In `DESCENT` it steers toward the pad point in every 100 ms cycle, down to the touchdown. The horizontal velocity command on each axis is the position error times 0.8 per second, limited to 1.5 m/s.
+
+The sweep did not measure how much each of the two contributes. This README states only what the script does. It makes no statement about how ArduPilot's LAND handles horizontal position.
+
+The script did not catch every bad case. 15 of its runs did not land on the pad. 2 of them, both with a GPS glitch, landed off the pad without an abort: [seed 5247](results/day5-dev-sweep-v1/runs.csv#L49) at 2.32 m from the pad centre and [seed 5283](results/day5-dev-sweep-v1/runs.csv#L85) at 0.59 m. The other 13 are aborts: 7 came from the script's own drift and tilt guards, and 6 were reported as `PILOT_OVERRIDE` after ArduPilot's EKF failsafe had switched the mode to LAND. The baseline sweep also had 6 runs classed as failsafe, all with a GPS loss.
 
 ![Touchdown dispersion of the 100 runs](results/day5-dev-sweep-v1/touchdown-dispersion.png)
 
@@ -184,7 +200,9 @@ Every run is in [`results/day5-dev-sweep-v1/runs.csv`](results/day5-dev-sweep-v1
 - The pad position given to the script is simulator truth (`SCR_USER1`, `SCR_USER2`). No camera or marker detection is involved.
 - The baseline sweep and the script sweep ran on different commits of the harness (the baseline on an earlier record format). They share the suite file and the ArduPilot build. The baseline files are not in this repository: its numbers come from the saved summary of that sweep.
 - The script's counts, Wilson interval and all-runs CEP values are read directly from `summary.md` and `runs.csv` in `results/day5-dev-sweep-v1/`. The subset CEP values are recomputed from `runs.csv`.
-- The fault-duration column (`Whole duration confirmed (on and off)` in `summary.md`, `fault_whole_duration` in `runs.csv`) comes from the harness version that ran the sweep (commit `6a719f9`, see `SOURCE.md`) and may overstate the measured fault durations. This README does not use it.
+- When this sweep ran, the harness had four known limits in its sweep scoring (B2, B3, B5 and B6 of its Build 2 review). They are fixed: the fixes were merged in precision-landing-lab [PR #3](https://github.com/CollinCraig/precision-landing-lab/pull/3) (merge commit `1aaad667`). The sweep was scored again with the fixed rules, and the numbers are identical: 85 on the pad, 2 off the pad, 13 aborts, CEP50 0.033 m, CEP95 5.092 m, and a script takeover in 100 of 100 runs.
+- One scoring limit remains. The takeover evidence is a `MODE` record with the reason `SCRIPTING` in the vehicle log. It shows that a script requested the mode, not which script. In this sweep `prec_land_fsm.lua` was the only script loaded (`SOURCE.md`).
+- The files in `results/day5-dev-sweep-v1/` are still the output of the harness version that ran the sweep (commit `6a719f9`, see `SOURCE.md`). Their fault-duration column (`Whole duration confirmed (on and off)` in `summary.md`, `fault_whole_duration` in `runs.csv`) took its timing from telemetry replies, which was limit B3, and may overstate the measured fault durations. This README does not use it.
 - The per-run records and raw vehicle logs of the sweep are not in this repository. Four statements above rest on them and cannot be checked from the committed files: 0 Lua errors, the EKF failsafe messages on the six `PILOT_OVERRIDE` runs, the mode changes (RTL or LAND after an abort), and the script's takeover in all 100 runs (a `MODE` record with reason `SCRIPTING` in each log).
 
 ## License
