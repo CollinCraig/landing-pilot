@@ -13,7 +13,7 @@ More about the author: https://collincraig.dev
 | File | What it is |
 |---|---|
 | `lua/prec_land_fsm.lua` | The landing controller (state machine, parameters, abort guards). |
-| `lua/day1_heartbeat.lua` | A first script: once a second it sends one text with the time, flight mode, EKF height and rangefinder distance. It commands nothing. |
+| `lua/day1_heartbeat.lua` | A 1 Hz telemetry smoke-test script: once a second it sends a GCS status message (`STATUSTEXT`) with the time, flight mode, EKF height and rangefinder distance. It commands nothing. |
 | `results/day5-dev-sweep-v1/` | Plots, table and per-run data of a 100-run simulator sweep of the controller. `SOURCE.md` there lists where each file came from and its SHA-256. |
 
 The script targets ArduPilot Copter 4.7. The sweep below used a local build of Copter 4.7.2 (`fb77356`).
@@ -24,11 +24,11 @@ The script runs every 100 ms. It has six states.
 
 | State | What happens | Leaves when |
 |---|---|---|
-| `PRECHECK` | Waits. Commands nothing until one of the two entry conditions below is met. | An entry condition is met (to `TAKEOFF` or `HOLD`). |
+| `PRECHECK` | Waits. Commands nothing until one of the two entry conditions below is met. | An entry condition is met (to `TAKEOFF` or `HOLD`), or `vehicle:start_takeoff()` is refused (to `ABORT` with `TAKEOFF_REJECTED`). |
 | `TAKEOFF` | The autopilot climbs to `PLL_TO_ALT_M` after `vehicle:start_takeoff()`. | Height within 0.5 m of the target and vertical speed below 0.25 m/s for 1 s (to `HOLD`). After 30 s: abort `TAKEOFF_TIMEOUT`. |
-| `HOLD` | Holds position. | At least `PLL_HOLD_S` seconds in the state and horizontal speed below 0.5 m/s (to `DESCENT`). After 20 s: abort `HOLD_TIMEOUT`. |
+| `HOLD` | Lets GUIDED mode hold while waiting for horizontal speed to settle. | At least `PLL_HOLD_S` seconds in the state and horizontal speed below 0.5 m/s (to `DESCENT`). After 20 s: abort `HOLD_TIMEOUT`. |
 | `DESCENT` | Sends a velocity target each cycle: down at `PLL_DESC_VZ`, or at `PLL_FLARE_VZ` at or below `PLL_FLARE_M`, with horizontal steering toward the target point. | Touchdown confirmed (to `TOUCHDOWN`). After 60 s: abort `DESCENT_TIMEOUT`. |
-| `TOUCHDOWN` | The script has requested LAND mode so that the autopilot finishes the landing and disarms. It sends one text when the vehicle is disarmed. | Final state. |
+| `TOUCHDOWN` | The script has requested LAND mode so that the autopilot finishes the landing and disarms. It sends one status message when the vehicle is disarmed. | Final state. |
 | `ABORT` | The script has stopped its approach (see "Abort and recovery"). | Final state. |
 
 Height in `DESCENT` is the downward rangefinder distance when the rangefinder reports good data, and the EKF height otherwise. Touchdown is confirmed when, for 0.8 s without a break, either the height is at or below 0.35 m with a vertical speed of at most 0.20 m/s, or the autopilot no longer reports that the vehicle is flying.
@@ -62,7 +62,7 @@ The handover also reads `SCR_USER1` and `SCR_USER2`, which are ArduPilot's own s
 
 ### Abort guards
 
-The guards run every cycle in `TAKEOFF`, `HOLD` and `DESCENT`, before the state logic. Each one sends a text that starts with `PLL-ABORT:` and moves the script to `ABORT`.
+The guards run every cycle in `TAKEOFF`, `HOLD` and `DESCENT`, before the state logic. Each one sends a status message that starts with `PLL-ABORT:` and moves the script to `ABORT`.
 
 Two checks come first:
 
@@ -73,7 +73,7 @@ Then five sensor and motion guards:
 
 1. `ABORT_EKF_STALE`: no healthy EKF position for longer than `PLL_SENS_TMO`.
 2. `ABORT_RNG_TIMEOUT`: no good rangefinder data for longer than `PLL_SENS_TMO`. This guard is active only in `DESCENT`, only after the rangefinder has given good data at least once (`rng_seen`), and only while the EKF height is above 0.4 m and at or below 5.0 m. Outside that band the timer is reset, so the rangefinder's blind zone near the ground does not cause an abort.
-3. `ABORT_ALT_DIVERGENCE`: in `DESCENT`, EKF height and rangefinder distance differ by more than `PLL_SRC_DIFF`.
+3. `ABORT_ALT_DIVERGENCE`: in `DESCENT`, when both readings are valid, EKF height and rangefinder distance differ by more than `PLL_SRC_DIFF`.
 4. `ABORT_TILT`: roll or pitch is above `PLL_MAX_TILT`.
 5. `ABORT_DRIFT`: in `HOLD` or `DESCENT`, the vehicle is more than `PLL_MAX_DRIFT` from the target point.
 
@@ -115,12 +115,12 @@ The sweep flies an AUTO mission (takeoff to 10 m, flight to a pad 20 m north and
 **With plain ArduPilot SITL (ground start).** These steps follow from the script and from ArduPilot's scripting setup. This path was not part of the sweep.
 
 1. Copy `prec_land_fsm.lua` into the `scripts` folder of the directory where SITL starts.
-2. Set `SCR_ENABLE` to 1 and restart the simulator. The `PLL_` parameters appear when the script has loaded.
+2. Set `SCR_ENABLE` to 1 and restart the simulator without wiping parameters (no `-w` flag). The `PLL_` parameters appear when the script has loaded. Default Copter SITL has no downward rangefinder configured, so the script falls back to EKF height and the two rangefinder guards stay inactive unless you enable a simulated downward rangefinder.
 3. Wait for a GPS fix and a healthy EKF.
 4. In MAVProxy: `mode guided`, then `arm throttle`.
-5. The script takes off, holds, descends and lands. Its texts start with `PLL:`, for example `PLL: HOLD -> DESCENT (hold_done)`.
+5. The script takes off, holds, descends and lands. Its status messages start with `PLL:`, for example `PLL: HOLD -> DESCENT (hold_done)`.
 
-A text that starts with `Lua:` reports a load error or a run error in a script.
+A status message that starts with `Lua:` reports a load error or a run error in a script.
 
 ## Results
 
@@ -135,7 +135,7 @@ The baseline is ArduPilot's own AUTO mission with a LAND item at the pad, flown 
 | On-pad rate (95% Wilson interval) | 0.850 (0.767 to 0.907) | 0.860 (0.779 to 0.915) |
 | Landed off the pad | 2 (0.59 m and 2.32 m) | 7 |
 | Abort declared by the script | 13 | 0 |
-| Runs classed as failsafe | 0 | 6 |
+| Runs classed as failsafe | 0 (the 6 runs with an EKF failsafe are classed as abort; see below) | 6 |
 | Timeout | 0 | 1 |
 | Crash | 0 | 0 |
 | CEP50, all runs | 0.033 m | 0.124 m |
@@ -143,7 +143,7 @@ The baseline is ArduPilot's own AUTO mission with a LAND item at the pad, flown 
 | Largest touchdown error | 22.549 m | 21.266 m |
 | Lua errors recorded | 0 | not applicable |
 
-CEP50 and CEP95 are the 50th and 95th percentile of the radial touchdown error, with linear interpolation and no model. "All runs" includes the aborts, which also end on the ground.
+CEP50 and CEP95 are the empirical 50th and 95th percentiles of radial touchdown error (linear interpolation, not a parametric fit) over all runs with a recorded touchdown. That is all 100 runs of each sweep. For the script it includes the 13 aborts. For the baseline it includes the 6 failsafes and the 1 timeout run. All of these runs ended on the ground with a recorded touchdown point.
 
 More detail for the script's runs, recomputed from `runs.csv` with the same percentile method:
 
@@ -155,7 +155,7 @@ More detail for the script's runs, recomputed from `runs.csv` with the same perc
 
 The 13 aborts:
 
-| Abort text | Runs | Notes |
+| Abort reason | Runs | Notes |
 |---|---|---|
 | `PILOT_OVERRIDE` | 6 | All six had a GPS loss. ArduPilot's EKF failsafe changed the mode to LAND, and the script reported the mode change. No pilot was involved. |
 | `ABORT_DRIFT` | 5 | Four with a GPS glitch, one with a GPS loss. |
@@ -163,9 +163,11 @@ The 13 aborts:
 
 No run is classed as failsafe, because the abort class ranks before the failsafe class in the scoring. The six `PILOT_OVERRIDE` aborts also logged an EKF failsafe message ("EKF variance").
 
-Three aborts ended in RTL and landed at home, 22.3 to 22.5 m from the pad. They set the largest touchdown error. The other ten aborts ended in LAND, 1.2 to 6.2 m from the pad.
+Three aborts ended in RTL and landed at home, 22.33 to 22.55 m from the pad. They set the largest touchdown error. The other ten aborts ended in LAND, 1.19 to 6.16 m from the pad.
 
-How to read this: the on-pad rate is about the same as the baseline (85 against 86 of 100, and the intervals overlap). The script lands closer to the pad centre when it lands (the median error is about a quarter of the baseline's), and it turns the bad cases into declared aborts. It is not a higher success rate.
+How to read this: the on-pad rate is about the same as the baseline (85 against 86 of 100, and the intervals overlap). It is not a higher success rate. Over all 100 runs of each sweep, the median touchdown error is 0.033 m for the script against 0.124 m for the baseline, about a quarter.
+
+The script did not catch every bad case. 15 of its runs did not land on the pad. 2 of them, both with a GPS glitch, landed off the pad without an abort (0.59 m and 2.32 m from the pad centre). The other 13 are aborts: 7 came from the script's own drift and tilt guards, and 6 were reported as `PILOT_OVERRIDE` after ArduPilot's EKF failsafe had switched the mode to LAND. The baseline sweep also had 6 runs classed as failsafe, all with a GPS loss.
 
 ![Touchdown dispersion of the 100 runs](results/day5-dev-sweep-v1/touchdown-dispersion.png)
 
@@ -181,7 +183,9 @@ Every run is in [`results/day5-dev-sweep-v1/runs.csv`](results/day5-dev-sweep-v1
 - The suite is a development suite, not a held-out evaluation set.
 - The pad position given to the script is simulator truth (`SCR_USER1`, `SCR_USER2`). No camera or marker detection is involved.
 - The baseline sweep and the script sweep ran on different commits of the harness (the baseline on an earlier record format). They share the suite file and the ArduPilot build. The baseline files are not in this repository: its numbers come from the saved summary of that sweep.
-- The harness's sweep-scoring fixes for four known limits (B2 instance locking, B3 fault duration, B5 takeover attribution, B6 plot folder checks) are in review. The numbers above come from the fixed scorer's read of the same files. That read gives the same counts and CEP values as the files in `results/`, and it credits all 100 runs to the script from the vehicle logs (a MODE record with reason SCRIPTING in each one). The fault-duration column in `summary.md` was made before the fix and is not used here.
+- The script's counts, Wilson interval and all-runs CEP values are read directly from `summary.md` and `runs.csv` in `results/day5-dev-sweep-v1/`. The subset CEP values are recomputed from `runs.csv`.
+- The fault-duration column (`Whole duration confirmed (on and off)` in `summary.md`, `fault_whole_duration` in `runs.csv`) comes from the harness version that ran the sweep (commit `6a719f9`, see `SOURCE.md`) and may overstate the measured fault durations. This README does not use it.
+- The per-run records and raw vehicle logs of the sweep are not in this repository. Four statements above rest on them and cannot be checked from the committed files: 0 Lua errors, the EKF failsafe messages on the six `PILOT_OVERRIDE` runs, the mode changes (RTL or LAND after an abort), and the script's takeover in all 100 runs (a `MODE` record with reason `SCRIPTING` in each log).
 
 ## License
 
