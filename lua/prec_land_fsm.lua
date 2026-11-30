@@ -1,10 +1,14 @@
 --Constant Initialization--
 local LOOP_MS = 100
+local MODE_AUTO = 3
 local MODE_GUIDED = 4
 local MODE_RTL = 6
 local MODE_LAND = 9
 local ROT_DOWN = 25
 local RNG_GOOD = 4
+
+local KP_XY = 0.8       -- Proportional horizontal position gain (1/s)
+local MAX_VXY = 1.5     -- Max horizontal correction velocity (m/s)
 
 local STATE = {
     PRECHECK = "PRECHECK",
@@ -37,6 +41,15 @@ local params = {
     sens_tmo = bind_param(9, "SENS_TMO", 500),
     src_diff = bind_param(10, "SRC_DIFF", 1.5)
 }
+
+local scr_user1 = Parameter("SCR_USER1")
+local scr_user2 = Parameter("SCR_USER2")
+
+local function clamp(val, lo, hi)
+    if val < lo then return lo end
+    if val > hi then return hi end
+    return val
+end
 
 --State Vars + Trans Helper --
 local state = STATE.PRECHECK
@@ -164,18 +177,39 @@ local function update()
 
     -- State machine dispatch
     if state == STATE.PRECHECK then
-        if ahrs:healthy() and gps:status(0) >= 3 and arming:is_armed() and vehicle:get_mode() == MODE_GUIDED then
-            local ok = vehicle:start_takeoff(params.to_alt_m:get())
-            if not ok then
-                set_state(STATE.ABORT, "TAKEOFF_REJECTED")
-            else
-                if ned_now then
-                    target_n = ned_now:x()
-                    target_e = ned_now:y()
+        if ekf_ok and gps:status(0) >= 3 and arming:is_armed() then
+            local mode = vehicle:get_mode()
+            if mode == MODE_GUIDED and not vehicle:get_likely_flying() then
+                local ok = vehicle:start_takeoff(params.to_alt_m:get())
+                if not ok then
+                    set_state(STATE.ABORT, "TAKEOFF_REJECTED")
+                else
+                    if ned_now then
+                        target_n = ned_now:x()
+                        target_e = ned_now:y()
+                    end
+                    last_ekf_ms = now_ms
+                    last_rng_ms = now_ms
+                    set_state(STATE.TAKEOFF, "takeoff_started")
                 end
-                last_ekf_ms = now_ms
-                last_rng_ms = now_ms
-                set_state(STATE.TAKEOFF, "takeoff_started")
+            elseif mode == MODE_AUTO and vehicle:get_likely_flying() and ned_now and ekf_alt and ekf_alt > 1.5 then
+                local pad_n = scr_user1:get() or 0.0
+                local pad_e = scr_user2:get() or 0.0
+                local dn = pad_n - ned_now:x()
+                local de = pad_e - ned_now:y()
+                local dist_m = math.sqrt(dn * dn + de * de)
+                local handover_gate_m = params.max_drift:get() * 0.8
+
+                if dist_m <= handover_gate_m then
+                    if vehicle:set_mode(MODE_GUIDED) then
+                        target_n = pad_n
+                        target_e = pad_e
+                        last_ekf_ms = now_ms
+                        last_rng_ms = now_ms
+                        set_state(STATE.HOLD, "auto_handover")
+                        return update, LOOP_MS
+                    end
+                end
             end
         end
 
@@ -222,8 +256,13 @@ local function update()
                 vz_cmd = params.flare_vz:get()
             end
 
+            local err_n = target_n - ned_now:x()
+            local err_e = target_e - ned_now:y()
+            local vx_cmd = clamp(err_n * KP_XY, -MAX_VXY, MAX_VXY)
+            local vy_cmd = clamp(err_e * KP_XY, -MAX_VXY, MAX_VXY)
+
             local cmd = Vector3f()
-            cmd:x(0.0); cmd:y(0.0); cmd:z(vz_cmd)
+            cmd:x(vx_cmd); cmd:y(vy_cmd); cmd:z(vz_cmd)
             vehicle:set_target_velocity_NED(cmd)
 
             if (agl_m <= 0.35 and math.abs(vel:z()) <= 0.20) or not vehicle:get_likely_flying() then
