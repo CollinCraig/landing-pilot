@@ -1,4 +1,4 @@
-# landing-pilot
+# Precision Landing Controller (landing-pilot)
 
 A landing controller for ArduPilot Copter, written as a Lua script that runs inside the autopilot. The script is a small state machine: it takes the vehicle to a hold above a landing point, descends at a set rate while steering back toward the point, slows down near the ground, and stops the approach with a declared abort when one of its checks fails.
 
