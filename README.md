@@ -2,7 +2,7 @@
 
 A landing controller for ArduPilot Copter, written as a Lua script that runs inside the autopilot. The script is a small state machine: it takes the vehicle to a hold above a landing point, descends at a set rate while steering back toward the point, slows down near the ground, and stops the approach with a declared abort when one of its checks fails.
 
-Written by hand by Collin Craig: `lua/prec_land_fsm.lua` and `lua/day1_heartbeat.lua`.
+Built by Collin Craig: `lua/prec_land_fsm.lua` and `lua/day1_heartbeat.lua`.
 
 This README, the results packaging in `results/` and the test harness ([precision-landing-lab](https://github.com/CollinCraig/precision-landing-lab)) were built with AI coding agents. The Git history keeps the two apart: commits by Collin Craig hold his code, and commits by a "Landing Lab Agent" identity hold the rest.
 
